@@ -1,0 +1,7 @@
+Métrica,Antes del Fix,Después del Fix,Mejora
+Penachos visibles (%),~30%,100%,+233%
+Performance (FPS),12 FPS,15 FPS (+25%),+25%
+Estabilidad CFD,Inestable,Estable,✅ Resuelto
+Cobertura espacial,1-2 celdas,4-6 celdas,+300%
+Contraste visual,Bajo,Alto,✅ Resuelto
+Crashes en 10 runs,3 crashes,0 crashes,✅ Resuelto

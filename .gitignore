@@ -1,0 +1,58 @@
+# Entornos virtuales
+.venv/
+venv/
+ENV/
+
+# Archivos de Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+
+# Archivos de logs y temporales
+*.log
+*.tmp
+*.swp
+
+# Caches de tests y linters
+.pytest_cache/
+.cache/
+.mypy_cache/
+coverage/
+htmlcov/
+
+# Archivos de build/distribución
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Archivos de Docker
+*.tar
+*.img
+
+# Configs locales
+*.env
+.envrc
+
+# Archivos de datos grandes (NetCDF, etc.)
+logs/*.nc
+logs/*.csv
+logs/validation_plots/
+logs/dispersion_plots/
+logs/meteorology_plots/
+data/
+*.nc
+*.h5
+*.hdf5
+
+# Model outputs and large data files
+urban_cfd/logs/
+urban_cfd/data/
+*.pkl
+*.joblib
+
+# Generated outputs and logs (should not be in version control)
+logs/
+urban_cfd/logs/
