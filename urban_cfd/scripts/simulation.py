@@ -39,6 +39,11 @@ try:
 except ImportError:
     cross_section_analysis = None
 
+try:
+    import health_impact
+except ImportError:
+    health_impact = None
+
 # GPU ACCELERATION
 GPU_AVAILABLE = False
 cp = np  # Default to numpy
@@ -226,6 +231,8 @@ def parse_args():
     # Validación CAT
     p.add_argument('--validate-cat', type=int, default=0, help='Activar validación contra datos CAT')
     p.add_argument('--cat-no2', type=float, default=16.0, help='NO2 observado CAT [µg/m³]')
+    p.add_argument('--reduce-res', type=float, default=1.0, help='Factor para reducir resolución (1.0=normal, 0.5=mitad)')
+    p.add_argument('--reduce-veh', type=float, default=1.0, help='Factor para reducir número de vehículos (1.0=normal, 0.5=mitad)')
     return p.parse_args()
 
 # ===================== NUMÉRICO FLUIDO =====================
@@ -1489,7 +1496,14 @@ def turbulence_health_check(k, eps, obstacles, t_sim, k_target=0.15, eps_target=
 # ===================== MAIN =====================
 def main():
     args = parse_args()
-    
+
+    # Aplicar reducción de resolución
+    global DEF_RES
+    DEF_RES = DEF_RES / args.reduce_res if args.reduce_res > 0 else DEF_RES
+    # Aplicar reducción de vehículos
+    global DEF_N_VEH
+    DEF_N_VEH = int(DEF_N_VEH * args.reduce_veh) if args.reduce_veh > 0 else DEF_N_VEH
+
     # Path sanitization para seguridad
     if args.sumo_net:
         args.sumo_net = str(Path(args.sumo_net).resolve())
@@ -1736,8 +1750,9 @@ def main():
     cbar = plt.colorbar(im, ax=ax, label="NO₂ (exceso) [µg/m³]", shrink=0.8)
     ox.graph_to_gdfs(G)[1].plot(ax=ax, color="#cbd5e1", linewidth=0.8, alpha=0.6)  # Calles más visibles
 
-    veh_plot, = ax.plot([], [], 'o', ms=3.5, mfc='#00e5ff', mec='#ffffff', 
-                       markeredgewidth=0.5, alpha=0.9)  # Vehículos más visibles
+    veh_plot, = ax.plot([], [], 'o', ms=7, mfc='#00e5ff', mec='#ffffff', 
+                       markeredgewidth=1.0, alpha=0.95)  # Vehículos más visibles y grandes
+    veh_orientations = ax.quiver([], [], [], [], color='#00e5ff', scale=20, width=0.005, alpha=0.8)  # Flechas orientación vehículos
     plume_patches = []
     hud = ax.text(0.015, 0.985, "", transform=ax.transAxes, va='top', ha='left',
                   color='white', fontsize=12, alpha=0.95, weight='bold',
@@ -1845,7 +1860,7 @@ def main():
 
     def update_emissions(vehicles, dt, RES, obstacles, N_NO, N_NO2, EF_SCALE_NOX, world_to_cell):
         """Función separada para manejar emisiones de vehículos"""
-        px, py = [], []
+        px, py, p_dx, p_dy = [], [], [], []
         order = sorted(range(len(vehicles)), key=lambda idx:(vehicles[idx].rid, vehicles[idx].s_abs()), reverse=True)
         lead_by_route = {}
         
@@ -1887,8 +1902,13 @@ def main():
             
             px.append(xw)
             py.append(yw)
+            # Añadir vectores de orientación para quiver
+            angle = np.arctan2(v.P[min(v.i+1, len(v.P)-1)][1] - v.P[min(v.i, len(v.P)-1)][1],
+                               v.P[min(v.i+1, len(v.P)-1)][0] - v.P[min(v.i, len(v.P)-1)][0])
+            p_dx.append(np.cos(angle))
+            p_dy.append(np.sin(angle))
         
-        return px, py
+        return px, py, p_dx, p_dy
 
     def update_frame(frame_num):
         nonlocal t_sim, U, V, k, eps, N_NO, N_NO2, K_scalar, EF_SCALE_NOX, next_calib_t, snap_counter, SHOW_WIND
@@ -2158,68 +2178,47 @@ def main():
             f"Veh: {len(px)} | Wind: {wind_mag:.1f} m/s @ {wind_dir:.0f}° | k={k_max:.3f} | λ={EF_SCALE_NOX:.0f}"
         )
 
-        if SHOW_WIND:
-            quiv.set_UVC(U[::QUIVER_STEP, ::QUIVER_STEP], V[::QUIVER_STEP, ::QUIVER_STEP])
+    if SHOW_WIND:
+        quiv.set_UVC(U[::QUIVER_STEP, ::QUIVER_STEP], V[::QUIVER_STEP, ::QUIVER_STEP])
 
-        # Validación CAT
-        if args.validate_cat:
-            sim_NO2 = no2_cell  # NO2 simulado en celda observación
-            obs_NO2 = args.cat_no2  # NO2 observado CAT
-            bias = sim_NO2 - obs_NO2
-            rel_error = abs(bias) / max(obs_NO2, 1.0) * 100
-            if frame_num % 20 == 0:  # Log cada 20 frames
-                print(f"[CAT] t={t_sim:.1f}s | Sim={sim_NO2:.1f} | Obs={obs_NO2:.1f} | Bias={bias:+.1f} | Error={rel_error:.1f}%")
-
-        # CSV con context manager
-        if csv_file_path:
-            NO_mass_ug  = float(N_NO.sum())
-            NO2_mass_ug = float(N_NO2.sum())
-            u_max = float(np.max(np.abs(U))); v_max = float(np.max(np.abs(V)))
-            cat_bias = no2_cell - args.cat_no2 if args.validate_cat else 0.0
-            
-            csv_line = f"{t_sim:.2f},{dt:.3f},{NO_mass_ug:.1f},{NO2_mass_ug:.1f},{u_max:.3f},{v_max:.3f}," \
-                      f"{EF_SCALE_NOX:.3f},{args.obs_no2:.2f},{no2_cell:.2f},{no2_p95:.2f},{len(px)},{nu_t_max:.3f},{cat_bias:.2f}\n"
-            
-            try:
-                with open(csv_file_path, 'a', buffering=1) as csv_f:
-                    if frame_num == 0:
-                        csv_f.write("t_s,dt,NO_mass_ug,NO2_mass_ug,u_max,v_max,EF_scale,NO2_obs,NO2_cell,NO2_p95,nveh,nu_t_max,CAT_bias\n")
-                    csv_f.write(csv_line)
-            except IOError as e:
-                print(f"CSV write error: {e}")
-
-        t_sim += dt
-
-    # --- Iniciar la animación con cleanup garantizado ---
-    try:
-        ani = animation.FuncAnimation(fig, update_frame, frames=T_STEPS, 
-                                      interval=50, blit=False, repeat=False)
-
-        if args.save_mp4:
-            print(f"Guardando animación en {args.mp4}...")
-            ani.save(args.mp4, writer='ffmpeg', dpi=args.dpi)
-            print("... guardado.")
-        
-        # SIEMPRE mostrar visualización interactiva
-        plt.tight_layout()
-        plt.show(block=True)  # Forzar ventana interactiva
-
-        # --- Finalización ---
-        print(f"\n[OK] Simulación finalizada | t_sim={t_sim:.1f}s (k-epsilon + climatología local)")
-        print(f"[OK] Datos guardados: {csv_file_path if csv_file_path else 'N/A'}")
-        
-        if args.snap_every > 0:
-            print(f"[OK] Snapshots: {snap_counter} imágenes en {args.snap_dir}/")
-            
-    finally:
-        # Cerrar SUMO si está activo (cleanup garantizado)
-        if SUMO_MODE and traci is not None:
-            try:
-                traci.close()
-                print("SUMO closed successfully")
-            except Exception as e:
-                print(f"Error closing SUMO: {e}")
+    # Añadir visualización turbulencia opcional
+    if 'turb_vis' not in globals():
+        global turb_vis
+        turb_vis = ax.imshow(np.zeros_like(k), origin='upper', extent=extent_img, cmap='viridis', alpha=0.3, interpolation='bilinear', visible=False)
     
-# ===================== ARRANQUE =====================
-if __name__ == '__main__':
-    main()
+    # Mostrar campo turbulento nu_t como overlay
+    if frame_num % 10 == 0:
+        turb_vis.set_data(nu_t)
+        turb_vis.set_clim(0, 0.5)
+        turb_vis.set_visible(True)
+
+    # Validación CAT
+    if args.validate_cat:
+        sim_NO2 = no2_cell  # NO2 simulado en celda observación
+        obs_NO2 = args.cat_no2  # NO2 observado CAT
+        bias = sim_NO2 - obs_NO2
+        rel_error = abs(bias) / max(obs_NO2, 1.0) * 100
+        if frame_num % 20 == 0:  # Log cada 20 frames
+            print(f"[CAT] t={t_sim:.1f}s | Sim={sim_NO2:.1f} | Obs={obs_NO2:.1f} | Bias={bias:+.1f} | Error={rel_error:.1f}%")
+
+    # CSV con context manager
+    if csv_file_path:
+        NO_mass_ug  = float(N_NO.sum())
+        NO2_mass_ug = float(N_NO2.sum())
+        u_max = float(np.max(np.abs(U))); v_max = float(np.max(np.abs(V)))
+        cat_bias = no2_cell - args.cat_no2 if args.validate_cat else 0.0
+        
+        csv_line = f"{t_sim:.2f},{dt:.3f},{NO_mass_ug:.1f},{NO2_mass_ug:.1f},{u_max:.3f},{v_max:.3f}," \
+                  f"{EF_SCALE_NOX:.3f},{args.obs_no2:.2f},{no2_cell:.2f},{no2_p95:.2f},{len(px)},{nu_t_max:.3f},{cat_bias:.2f}\n"
+        
+        try:
+            with open(csv_file_path, 'a', buffering=1) as csv_f:
+                if frame_num == 0:
+                    csv_f.write("t_s,dt,NO_mass_ug,NO2_mass_ug,u_max,v_max,EF_scale,NO2_obs,NO2_cell,NO2_p95,nveh,nu_t_max,CAT_bias\n")
+                csv_f.write(csv_line)
+        except IOError as e:
+            print(f"CSV write error: {e}")
+
+    t_sim += dt
+
+
