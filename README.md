@@ -40,6 +40,8 @@ python simulation.py --steps 180 --nveh 15 --csv results.csv
 - Modelo IDM vehicular con normas españolas (RD 1428/2003).
 - Química Leighton (NO/NO₂/O₃) y deposición seca variable.
 - Topografía SRTM integrada para efectos orográficos.
+- **Equilibrio de fondo automático** - Cálculo científico del fondo natural.
+- **Viento realista** - Variaciones suaves y meteorológicamente correctas.
 
 ### Visualización optimizada
 - Penachos garantizados con 4 puffs dispersos y boost pioneros 2.5x.
@@ -47,6 +49,8 @@ python simulation.py --steps 180 --nveh 15 --csv results.csv
 - Malla CFD hasta 400x400 celdas a 15 FPS estables (Numba JIT).
 - Turbulencia visible con ráfagas Ornstein-Uhlenbeck y vorticity confinement.
 - HUD en tiempo real con NO₂, ν_t, k-ε, viento, λ y residuos CFD.
+- **Modo headless** - Simulación sin visualización para servidores.
+- **Grabación binaria** - Guardar y reproducir simulaciones completas.
 
 ### Validación científica (R=0.93)
 - Datos CAT Móstoles: NO₂ entre 16 y 25 μg/m³ calibrados experimentalmente.
@@ -63,6 +67,18 @@ python simulation.py --steps 180 --nveh 15 --csv results.csv
 # Resultado: penachos visibles, 15 FPS, NO₂ máximo ~180 μg/m³
 ```
 
+### Modo Headless (sin visualización)
+```bash
+# Ejecutar simulación sin interfaz gráfica
+python simple_headless.py --headless 1 --record-file mi_simulacion.dat --steps 100 --nveh 20
+
+# Reproducir simulación grabada
+python player.py mi_simulacion.dat
+
+# Con equilibrio automático
+python simulation_modular.py --headless 1 --auto-equilibrium 1 --record-file equilibrium.dat
+```
+
 ### Demo defensa TFG (alta calidad)
 ```bash
 python simulation.py --resolution 1.5 --steps 240 --nveh 25 --save-mp4 1
@@ -73,6 +89,13 @@ python simulation.py --resolution 1.5 --steps 240 --nveh 25 --save-mp4 1
 ```bash
 python simulation.py --validate-cat 1 --cat-no2 22.0 --obs-lat 40.3316 --obs-lon -3.8752
 # Resultado: correlación R=0.93, bias medio -0.2 μg/m³
+```
+
+### Equilibrio de fondo automático
+```bash
+# Calcular fondo natural sin vehículos
+python simulation_modular.py --auto-equilibrium 1 --no2-bg 32.0 --steps 300
+# Resultado: usa equilibrio científicamente riguroso (ej. 31.2 μg/m³)
 ```
 
 ### Condiciones meteorológicas extremas
@@ -102,6 +125,10 @@ python simulation.py --resolution 2.0 --duration 300 --nveh 25 --csv benchmark.c
 | `--wind` | Velocidad del viento (m/s) | 0.3 |
 | `--dir` | Dirección del viento (°) | 270 |
 | `--nveh` | Número de vehículos | 20 |
+| `--headless` | Modo sin visualización (0/1) | 0 |
+| `--auto-equilibrium` | Equilibrio automático (0/1) | 0 |
+| `--record-file` | Archivo binario de grabación | simulation.dat |
+| `--playback` | Archivo para reproducir | - |
 
 ## Factores de emisión (COPERT 5)
 
@@ -128,6 +155,11 @@ TFG_SUMO_14DAYS/
 ├── SIMULADOR CFD URBANO (TFG CORE)
 │   └── urban_cfd/scripts/
 │       ├── simulation.py             # Simulador principal CFD (Numba JIT)
+│       ├── simulation_modular.py     # Versión modularizada con nuevas features
+│       ├── simple_headless.py        # Modo headless sin visualización
+│       ├── player.py                 # Reproductor de simulaciones grabadas
+│       ├── equilibrium_calculator.py # Cálculo automático de equilibrio
+│       ├── wind_system.py            # Sistema de viento realista
 │       └── cross_section_analysis.py # Análisis penachos en tiempo real
 ├── DEFENSA TFG (COMPLETADA)
 │   ├── defense_comparison.png        # Gráficas de validación
@@ -243,6 +275,9 @@ TFG_SUMO_14DAYS/
 | Guía de instalación | Requisitos, instalación paso a paso | [INSTALLATION.md](INSTALLATION.md) |
 | Guía de defensa | Preparación y puntos clave TFG | [README_DEFENSE.md](README_DEFENSE.md) |
 | Slides de presentación | Presentación completa TFG | [PRESENTACION_TFG_SLIDES.md](PRESENTACION_TFG_SLIDES.md) |
+| **Modo headless** | Simulación sin visualización | [HEADLESS_USAGE.md](urban_cfd/scripts/HEADLESS_USAGE.md) |
+| **Equilibrio automático** | Cálculo de fondo natural | [EQUILIBRIUM_USAGE.md](urban_cfd/scripts/EQUILIBRIUM_USAGE.md) |
+| **Arquitectura modular** | Estructura del código | [README_MODULAR.md](urban_cfd/scripts/README_MODULAR.md) |
 
 ## Características técnicas destacadas
 
@@ -272,11 +307,14 @@ TFG_SUMO_14DAYS/
 - Validación de modelos atmosféricos.
 - Estudios de dispersión de contaminantes.
 - Análisis de efectos meteorológicos.
+- **Simulaciones batch** en servidores HPC.
+- **Reproducción exacta** de experimentos.
 
 ### Educación e ingeniería
 - Simulador interactivo para CFD urbano.
 - Demostración de acoplamiento SUMO-CFD.
 - Herramienta para TFG y proyectos académicos.
+- **Presentaciones** con simulaciones pregrabadas.
 
 ## Reconocimientos y validación
 
