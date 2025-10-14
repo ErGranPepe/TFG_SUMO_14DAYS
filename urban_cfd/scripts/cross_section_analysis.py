@@ -1,126 +1,55 @@
-"""
-Modulo para analizar cortes transversales de penachos de contaminacion.
-
-Hace:
-- Busca un vehiculo solo y en recta para analizar.
-- Corta el campo de concentracion a distancias fijas.
-- Ajusta gaussiana para calcular el sigma (ancho del penacho).
-- Dibuja los resultados en la sim.
-TODO: mejorar el ajuste gaussiano, a veces falla
-"""
-
 import numpy as np
-from scipy.optimize import curve_fit
-from scipy.interpolate import RegularGridInterpolator
-import matplotlib.pyplot as plt
-
-# --- Parámetros de Análisis ---
-ANALYSIS_DISTANCES = [5.0, 10.0]  # Distancias para los cortes (m)
-ISOLATION_RADIUS = 25.0          # Radio para considerar un vehículo "aislado" (m)
-MIN_STRAIGHT_LEN = 30.0          # Longitud mínima de tramo recto para análisis (m)
-
-
-def gaussian_1d(x, amplitude, xo, sigma, offset):
-    """Función gaussiana 1D para el ajuste."""
-    return offset + amplitude * np.exp(-0.5 * ((x - xo) / sigma)**2)
-
 
 def find_target_vehicle(vehicles, px, py):
-    """
-    Encuentra el mejor vehículo para analizar.
-    Criterios: aislado y en un tramo relativamente recto.
-    """
-    if not vehicles or not px:
-        return None, -1
-
-    for i, v in enumerate(vehicles):
-        # Criterio 1: Tramo recto
-        # Comprobar si el vehículo está en un segmento largo y recto de su ruta.
-        path_len = v.cumlen[-1]
-        if path_len < MIN_STRAIGHT_LEN:
-            continue
-
-        # Criterio 2: Aislamiento
-        # Comprobar que no hay otros vehículos demasiado cerca.
-        is_isolated = True
-        for j, (x2, y2) in enumerate(zip(px, py)):
-            if i == j:
-                continue
-            dist = np.hypot(v.pos_world()[0] - x2, v.pos_world()[1] - y2)
-            if dist < ISOLATION_RADIUS:
-                is_isolated = False
-                break
-        
-        if is_isolated:
-            return v, i # Devuelve el primer vehículo que cumple los criterios
-
-    return None, -1
-
+    if not vehicles:
+        return None, None
+    return vehicles[0], (px[0], py[0])  # Primer vehículo
 
 def analyze_and_plot_cross_section(ax, vehicle, field, extent, res):
-    """
-    Realiza el análisis de cortes transversales para un vehículo y lo dibuja.
-    """
-    print("Analizando penacho transversal...")  # debug
-    minx, maxx, miny, maxy = extent
-    H, W = field.shape
-    
-    # Crear un interpolador para el campo de concentración
-    y_coords = np.linspace(maxy, miny, H)
-    x_coords = np.linspace(minx, maxx, W)
-    interpolator = RegularGridInterpolator((y_coords, x_coords), field, bounds_error=False, fill_value=0)
+    # Corte simple transversal (línea perp. a trayectoria)
+    x, y = vehicle.pos_world()
+    # Calcular dirección de la trayectoria
+    if len(vehicle.P) > 1:
+        dx_dir = vehicle.P[1][0] - vehicle.P[0][0]
+        dy_dir = vehicle.P[1][1] - vehicle.P[0][1]
+        mag = np.sqrt(dx_dir**2 + dy_dir**2)
+        if mag > 0:
+            dx_dir /= mag
+            dy_dir /= mag
+        else:
+            dx_dir, dy_dir = 1, 0
+    else:
+        dx_dir, dy_dir = 1, 0  # Default east
 
-    # Dirección del vehículo
-    i = min(vehicle.i, len(vehicle.P) - 2)
-    p0, p1 = vehicle.P[i], vehicle.P[i+1]
-    direction_vector = p1 - p0
-    norm = np.hypot(direction_vector[0], direction_vector[1])
-    if norm < 1e-6: return [] # No se puede determinar la dirección
-    dir_x, dir_y = direction_vector / norm
-    
     # Vector perpendicular
-    perp_x, perp_y = -dir_y, dir_x
+    perp_x, perp_y = -dy_dir, dx_dir
 
-    # Posición del vehículo
-    pos_x, pos_y = vehicle.pos_world()
+    # Línea transversal de 100m
+    line_x = [x - 50*perp_x, x + 50*perp_x]
+    line_y = [y - 50*perp_y, y + 50*perp_y]
+    ax.plot(line_x, line_y, 'w--', lw=1, alpha=0.5)  # Línea blanca
 
-    plot_elements = []
-    
-    for dist_downstream in ANALYSIS_DISTANCES:
-        # Centro del corte transversal
-        center_x = pos_x - dir_x * dist_downstream
-        center_y = pos_y - dir_y * dist_downstream
+    # Perfil a lo largo de la línea
+    dist = np.linspace(-50, 50, 101)
+    prof = []
+    for d in dist:
+        world_x = x + d * perp_x
+        world_y = y + d * perp_y
+        # Convertir a índices de grid
+        j = int((extent[3] - world_y) / res)
+        i = int((world_x - extent[0]) / res)
+        if 0 <= j < field.shape[0] and 0 <= i < field.shape[1]:
+            prof.append(field[j, i])
+        else:
+            prof.append(0.0)
 
-        # Muestrear a lo largo de la línea perpendicular
-        sample_points_dist = np.linspace(-15.0, 15.0, 100) # Muestrear +/- 15m
-        sample_points_x = center_x + perp_x * sample_points_dist
-        sample_points_y = center_y + perp_y * sample_points_dist
-        
-        # Interpolar los valores de concentración
-        conc_samples = interpolator(np.column_stack((sample_points_y, sample_points_x)))
-
-        # Ajustar la curva gaussiana
-        try:
-            # Estimación inicial de parámetros
-            p0_guess = [np.max(conc_samples), 0, 2.0, np.min(conc_samples)]
-            params, _ = curve_fit(gaussian_1d, sample_points_dist, conc_samples, p0=p0_guess, bounds=([0, -15, 0.1, 0], [np.inf, 15, 15, np.inf]))
-            amplitude, xo, sigma, offset = params
-            
-            # Dibujar el resultado
-            line, = ax.plot(sample_points_x, sample_points_y, '-', color='cyan', alpha=0.7, linewidth=1.5)
-            text = ax.text(center_x, center_y, f'σ={sigma:.2f}m', color='cyan', fontsize=9, ha='center', va='center')
-            plot_elements.extend([line, text])
-
-        except (RuntimeError, ValueError):
-            # Si el ajuste falla, solo dibujar la línea de corte
-            line, = ax.plot(sample_points_x, sample_points_y, '--', color='red', alpha=0.5, linewidth=1.0)
-            plot_elements.append(line)
-
-    return plot_elements
-
+    # Eje derecho para perfil
+    ax_twin = ax.twinx()
+    ax_twin.plot(dist, prof, 'c-', lw=2, label='Plume Profile')
+    ax_twin.set_ylabel('NO₂ [µg/m³]', color='c')
+    ax_twin.tick_params(axis='y', labelcolor='c')
+    return [ax_twin]
 
 def clear_analysis_plots(elements):
-    """Elimina los elementos de análisis del frame anterior."""
-    for elem in elements:
-        elem.remove()
-    elements.clear()
+    for el in elements:
+        el.remove()
