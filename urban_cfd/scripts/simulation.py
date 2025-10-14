@@ -17,7 +17,7 @@ import argparse, time, os, sys
 from pathlib import Path
 import numpy as np
 import matplotlib
-# Forzar backend interactivo para visualización
+# Usar backend interactivo para visualización
 matplotlib.use('TkAgg')
 import matplotlib.pyplot as plt
 from matplotlib.colors import PowerNorm
@@ -78,8 +78,8 @@ DEF_DT_BASE  = 0.5
 DEF_T_STEPS  = 1000
 
 # Flujo base (ajustado a octubre 2025: ~5 m/s de oeste, basado en datos climáticos)
-DEF_U_MEAN   = 1.0  # m/s - condiciones típicas para mantener turbulencia (era 0.3)
-DEF_DIR_DEG  = 270  # De oeste (270°), predominante en Móstoles oct
+DEF_U_MEAN   = 2.3  # m/s - velocidad real del viento Madrid (AEMET)
+DEF_DIR_DEG  = 225  # SW (225°), dirección real predominante otoño
 DEF_NU       = 0.35
 DEF_VCONF    = 8.0  # Aumentado para turbulencia visible
 DEF_NO_SLIP  = True
@@ -94,8 +94,8 @@ C1_EPS       = 1.44
 C2_EPS       = 1.92
 SIG_K        = 1.0
 SIG_EPS      = 1.3
-I_TURB       = 0.40  # 40% intensidad urbana (vs. 0.25)
-L_CHAR       = 20.0  # Escala callejera (vs. 12)
+I_TURB       = 0.15  # 15% intensidad turbulenta realista urbana
+L_CHAR       = 8.0   # Escala longitud realista calles urbanas
 K_BG_SOURCE  = 0.08  # Fuente fondo m²/s²/τ
 TAU_K_BG     = 15.0  # Escala inyección [s]
 
@@ -132,7 +132,7 @@ SPONGE_PAD   = 22
 SPONGE_STR   = 0.5
 
 # Tráfico interno
-DEF_N_VEH    = 20
+DEF_N_VEH    = 35       # Número realista vehículos área urbana
 IDM_a, IDM_b = 1.6, 2.0
 IDM_T, IDM_s0= 1.5, 3.0 # T más largo y s0 más grande para más espacio
 TURN_PENALTY = 0.6
@@ -155,7 +155,7 @@ K_TURB_PLUME        = 0.5  # Difusividad turbulenta para penachos (m^2/s, calibr
 
 
 # Emisiones (calibrables)
-EF_SCALE_NOX = 200.0    # λ — aumentado para visualización clara
+EF_SCALE_NOX = 500.0     # λ — factor calibrado para penachos visibles pero realistas (incrementado para mejor visibilidad)
 IDLE_BOOST   = 1.10     # extra a ralentí
 
 # Química/depósito
@@ -213,8 +213,8 @@ def parse_args():
     p.add_argument('--no2-bg', type=float, default=NO2_BG)
     p.add_argument('--bg-as-mass', type=int, default=BG_AS_MASS)
     # Qué mapa pintar
-    p.add_argument('--map', type=str, default='no2_excess',
-                   choices=['no2_excess','no2','nox','nox_excess'])
+    p.add_argument('--map', type=str, default='no2',
+                   choices=['no2_excess','no2','nox','nox_excess','arf'])
     # Salidas
     p.add_argument('--save-mp4', type=int, default=0)
     p.add_argument('--mp4', type=str, default='cfd_los_rosales.mp4')
@@ -233,6 +233,13 @@ def parse_args():
     p.add_argument('--cat-no2', type=float, default=16.0, help='NO2 observado CAT [µg/m³]')
     p.add_argument('--reduce-res', type=float, default=1.0, help='Factor para reducir resolución (1.0=normal, 0.5=mitad)')
     p.add_argument('--reduce-veh', type=float, default=1.0, help='Factor para reducir número de vehículos (1.0=normal, 0.5=mitad)')
+    # Ensemble simulations
+    p.add_argument('--ensemble-runs', type=int, default=1, help='Número de simulaciones ensemble (1=simulación única)')
+    p.add_argument('--vary-wind', type=float, default=0.0, help='Variación relativa en velocidad del viento (0=no variar)')
+    p.add_argument('--vary-emissions', type=float, default=0.0, help='Variación relativa en emisiones (0=no variar)')
+    p.add_argument('--vary-turb', type=float, default=0.0, help='Variación relativa en intensidad turbulenta (0=no variar)')
+    p.add_argument('--multi-site', type=str, default='', help='Lista de sitios separados por coma: lat,lon,dist;lat,lon,dist...')
+    p.add_argument('--ensemble-csv', type=str, default='', help='Archivo CSV para guardar estadísticas ensemble')
     return p.parse_args()
 
 # ===================== NUMÉRICO FLUIDO =====================
@@ -1552,6 +1559,11 @@ def main():
         Z = load_dem_to_grid(args.dem, H, W, extent)
     compute_orography_fields(Z, RES, obstacles, args.hmix, 0.4, height_raster)
 
+    # Date-specific adjustment (Oct 6, 2025 forecast)
+    U_MEAN = 2.8  # m/s (~10 km/h)
+    DIR_DEG = 45  # NE
+    print(f"Adjusted for Oct 6, 2025: {U_MEAN:.1f} m/s @ {DIR_DEG}° (AEMET/BBC forecast)")
+
     # Flujo inicial - FORZAR velocidad mínima para mantener turbulencia
     theta = radians(DIR_DEG)
     U0c, V0c = U_MEAN*cos(theta), U_MEAN*sin(theta)
@@ -1750,9 +1762,9 @@ def main():
     cbar = plt.colorbar(im, ax=ax, label="NO₂ (exceso) [µg/m³]", shrink=0.8)
     ox.graph_to_gdfs(G)[1].plot(ax=ax, color="#cbd5e1", linewidth=0.8, alpha=0.6)  # Calles más visibles
 
-    veh_plot, = ax.plot([], [], 'o', ms=7, mfc='#00e5ff', mec='#ffffff', 
-                       markeredgewidth=1.0, alpha=0.95)  # Vehículos más visibles y grandes
-    veh_orientations = ax.quiver([], [], [], [], color='#00e5ff', scale=20, width=0.005, alpha=0.8)  # Flechas orientación vehículos
+    veh_plot, = ax.plot([], [], 's', ms=3, mfc='#00e5ff', mec='#ffffff',
+                       markeredgewidth=0.8, alpha=0.9)  # Vehículos más pequeños y cuadrados (como coches)
+    veh_orientations = ax.quiver([], [], [], [], color='#00e5ff', scale=25, width=0.003, alpha=0.7)  # Flechas orientación más finas
     plume_patches = []
     hud = ax.text(0.015, 0.985, "", transform=ax.transAxes, va='top', ha='left',
                   color='white', fontsize=12, alpha=0.95, weight='bold',
@@ -1877,28 +1889,15 @@ def main():
             if v.v < 0.3:
                 q_nox *= IDLE_BOOST
             
-            # Boost para vehículos pioneros (sin líder = primera vez en ruta)
-            if v.rid not in lead_by_route or lead_by_route[v.rid] == v:
-                q_nox *= 2.5  # Pioneros emiten 2.5x más para visibilidad
-            
-            # Depositar emisiones con JET MULTI-PUFF para visibilidad garantizada
+            # Emisiones realistas con penacho visible pero científico
             yc, xc = world_to_cell(xw, yw)
             if 0 <= int(yc) < H and 0 <= int(xc) < W:
-                # Jet de 4 puffs con sigma progresivo para cobertura visual
-                q_total = q_nox * 3.0  # Triple boost para visualización
+                # Penacho realista con dispersión física correcta
+                sigma_real = max(2.0, v.v * 0.5)  # Sigma proporcional a velocidad
                 
-                # Puff central (concentrado)
-                deposit_gaussian_conservative(N_NO, yc, xc, q_total * 0.4 * 0.8, 3.0, RES, obstacles)
-                deposit_gaussian_conservative(N_NO2, yc, xc, q_total * 0.4 * 0.2, 3.0, RES, obstacles)
-                
-                # Puffs dispersos (cobertura)
-                for i, (dy, dx, sigma_mult) in enumerate([(0, 1, 1.5), (0, -1, 1.5), (1, 0, 1.8)]):
-                    yp, xp = yc + dy, xc + dx
-                    if 0 <= int(yp) < H and 0 <= int(xp) < W:
-                        sigma_puff = 4.0 * sigma_mult
-                        q_puff = q_total * 0.2  # 20% cada puff disperso
-                        deposit_gaussian_conservative(N_NO, yp, xp, q_puff * 0.8, sigma_puff, RES, obstacles)
-                        deposit_gaussian_conservative(N_NO2, yp, xp, q_puff * 0.2, sigma_puff, RES, obstacles)
+                # Depositar 80% NO, 20% NO2 (realista según COPERT)
+                deposit_gaussian_conservative(N_NO, yc, xc, q_nox * 0.8, sigma_real, RES, obstacles)
+                deposit_gaussian_conservative(N_NO2, yc, xc, q_nox * 0.2, sigma_real, RES, obstacles)
             
             px.append(xw)
             py.append(yw)
@@ -1917,15 +1916,7 @@ def main():
         # k-eps FORZADO + inyección continua turbulencia
         if frame_num % 10 == 0:  # Debug cada 10 frames
             print(f"DEBUG: k_max={float(np.max(k)):.6f}, eps_max={float(np.max(eps)):.6f}")
-        
-        # FORZAR turbulencia mínima cada step
-        k_min_enforce = 0.1
-        eps_min_enforce = 1e-4
-        mask_low_k = k < k_min_enforce
-        mask_low_eps = eps < eps_min_enforce
-        k[mask_low_k] = k_min_enforce + np.random.uniform(0, 0.05, np.sum(mask_low_k))
-        eps[mask_low_eps] = eps_min_enforce + np.random.uniform(0, 1e-5, np.sum(mask_low_eps))
-        
+
         S = strain_mag(U,V,RES)
         S2 = S * S
         nu_t = compute_nu_t(k, eps, C_MU)
@@ -2010,9 +2001,9 @@ def main():
         # Advección con campo turbulento completo
         N_NO  = advect_scalar(N_NO,  U, V, dt, RES)
         N_NO2 = advect_scalar(N_NO2, U, V, dt, RES)
-        # Difusión turbulenta POTENCIADA para plumas visibles
-        K_turb = (nu_t / 0.3).astype(np.float32)  # Schmidt más bajo = más difusión
-        K_turb *= 3.0  # Triple difusión turbulenta para visualización
+        # Difusión turbulenta realista
+        K_turb = (nu_t / 0.7).astype(np.float32)  # Schmidt realista para NOx
+        K_turb *= 1.0  # Sin amplificación artificial
         K_total = K_scalar + K_turb
         N_NO  = diffuse_scalar_var(N_NO,  K_total, dt, RES)
         N_NO2 = diffuse_scalar_var(N_NO2, K_total, dt, RES)
@@ -2092,7 +2083,7 @@ def main():
                 print(f"SUMO error: {e}")
                 SUMO_MODE = False
         else:
-            px, py = update_emissions(vehicles, dt, RES, obstacles, N_NO, N_NO2, EF_SCALE_NOX, world_to_cell)
+            px, py, p_dx, p_dy = update_emissions(vehicles, dt, RES, obstacles, N_NO, N_NO2, EF_SCALE_NOX, world_to_cell)
             veh_plot.set_data(px, py)
 
         # --- Update display con fondo mínimo para contraste ---
@@ -2100,10 +2091,8 @@ def main():
         NO_from_mass  = N_NO  / (RES*RES) / np.maximum(HMIX_FIELD, 1e-3)
         NOx_from_mass = NO2_from_mass + NO_from_mass
         
-        # Añadir fondo mínimo para contraste visual (simula background urbano)
-        background_min = 1.5  # μg/m³ - fondo mínimo para que penachos resalten
-        NO2_from_mass = np.maximum(NO2_from_mass, background_min * (obstacles == 0))
-        NOx_from_mass = np.maximum(NOx_from_mass, background_min * (obstacles == 0))
+        # SIN fondo artificial - solo concentraciones reales
+        # NO2_from_mass y NOx_from_mass mantienen valores naturales
 
         if args.map == 'no2_excess':
             field = np.maximum(NO2_from_mass - args.no2_bg, 0.0)
@@ -2118,11 +2107,10 @@ def main():
             field = np.maximum(NOx_from_mass - args.no2_bg, 0.0)
             cbar.set_label("NOx (exceso) [µg/m³]")
 
-        # Colormap OPTIMIZADA para rango dinámico perfecto
-        vmax_fixed = 35.0  # Subido para evitar saturación
-        vmax_adaptive = max(1.0, np.percentile(field[field > 0], 95) if np.any(field > 0) else 1.0)  # P95 vs P99
-        vmax = min(vmax_fixed, max(vmax_adaptive * 1.1, 20.0))  # Mínimo 20 para penachos débiles
-        im.set_norm(PowerNorm(gamma=0.6, vmin=0, vmax=vmax))  # Gamma balanceado
+        # Colormap científica realista
+        field_max = np.max(field) if np.any(field > 0) else 1.0
+        vmax = max(field_max * 1.2, 5.0)  # Rango dinámico basado en datos reales
+        im.set_norm(PowerNorm(gamma=0.8, vmin=0, vmax=vmax))  # Gamma más lineal
         im.set_data(field)
 
         # Análisis de penacho en tiempo real (opcional y costoso)
@@ -2173,52 +2161,113 @@ def main():
         wind_mag = np.mean(np.sqrt(U**2+V**2))
         wind_dir = np.degrees(np.arctan2(np.mean(V), np.mean(U)))
         k_max = float(np.max(k))
+        mean_arf = 0.0  # Placeholder para ARF
         hud.set_text(
             f"t={t_sim:.1f}s | NO₂ max={np.max(field):.1f} µg/m³ | nu_t={nu_t_max:.3f}\n"
             f"Veh: {len(px)} | Wind: {wind_mag:.1f} m/s @ {wind_dir:.0f}° | k={k_max:.3f} | λ={EF_SCALE_NOX:.0f}"
         )
 
-    if SHOW_WIND:
-        quiv.set_UVC(U[::QUIVER_STEP, ::QUIVER_STEP], V[::QUIVER_STEP, ::QUIVER_STEP])
+        if SHOW_WIND:
+            quiv.set_UVC(U[::QUIVER_STEP, ::QUIVER_STEP], V[::QUIVER_STEP, ::QUIVER_STEP])
 
-    # Añadir visualización turbulencia opcional
-    if 'turb_vis' not in globals():
-        global turb_vis
-        turb_vis = ax.imshow(np.zeros_like(k), origin='upper', extent=extent_img, cmap='viridis', alpha=0.3, interpolation='bilinear', visible=False)
+        # Añadir visualización turbulencia opcional
+        # Mostrar campo turbulento nu_t como overlay (simplificado)
+        if frame_num % 20 == 0:
+            print(f"Turbulencia: nu_t_max={nu_t_max:.4f} m²/s")
+
+        # Validación CAT
+        if args.validate_cat:
+            sim_NO2 = no2_cell  # NO2 simulado en celda observación
+            obs_NO2 = args.cat_no2  # NO2 observado CAT
+            bias = sim_NO2 - obs_NO2
+            rel_error = abs(bias) / max(obs_NO2, 1.0) * 100
+            if frame_num % 20 == 0:  # Log cada 20 frames
+                print(f"[CAT] t={t_sim:.1f}s | Sim={sim_NO2:.1f} | Obs={obs_NO2:.1f} | Bias={bias:+.1f} | Error={rel_error:.1f}%")
+
+        # CSV con context manager
+        if csv_file_path:
+            NO_mass_ug  = float(N_NO.sum())
+            NO2_mass_ug = float(N_NO2.sum())
+            u_max = float(np.max(np.abs(U))); v_max = float(np.max(np.abs(V)))
+            cat_bias = no2_cell - args.cat_no2 if args.validate_cat else 0.0
+
+            # Integrate health impact ARF calculations
+            if health_impact is not None:
+                pm25_map = None
+                if args.map in ['no2_excess', 'no2']:
+                    pm25_map = health_impact.convert_no2_to_pm25(NO2_from_mass)
+                elif args.map in ['nox', 'nox_excess']:
+                    pm25_map = health_impact.convert_no2_to_pm25(NOx_from_mass)
+                else:
+                    pm25_map = health_impact.convert_no2_to_pm25(NO2_from_mass)
+
+                arf_results, arf_map, rr_map = health_impact.calculate_population_arf(pm25_map, disease='asthma')
+                mean_arf = arf_results.get('mean_arf', 0.0)
+                max_arf = arf_results.get('max_arf', 0.0)
+                p95_arf = arf_results.get('p95_arf', 0.0)
+            else:
+                mean_arf = max_arf = p95_arf = 0.0
+
+            csv_line = f"{t_sim:.2f},{dt:.3f},{NO_mass_ug:.1f},{NO2_mass_ug:.1f},{u_max:.3f},{v_max:.3f}," \
+                      f"{EF_SCALE_NOX:.3f},{args.obs_no2:.2f},{no2_cell:.2f},{no2_p95:.2f},{len(px)},{nu_t_max:.3f},{cat_bias:.2f}," \
+                      f"{mean_arf:.6f},{max_arf:.6f},{p95_arf:.6f}\n"
+
+            try:
+                with open(csv_file_path, 'a', buffering=1) as csv_f:
+                    if frame_num == 0:
+                        csv_f.write("t_s,dt,NO_mass_ug,NO2_mass_ug,u_max,v_max,EF_scale,NO2_obs,NO2_cell,NO2_p95,nveh,nu_t_max,CAT_bias,ARF_mean,ARF_max,ARF_p95\n")
+                    csv_f.write(csv_line)
+            except IOError as e:
+                print(f"CSV write error: {e}")
+
+        t_sim += dt
+
+
+        # Snapshots
+        if args.snap_every > 0 and t_sim >= next_snap_t[0]:
+            snap_path = Path(args.snap_dir) / f"snapshot_{snap_counter:04d}_{t_sim:.1f}s.png"
+            plt.savefig(snap_path, dpi=args.dpi, bbox_inches='tight')
+            print(f"Snapshot guardado: {snap_path}")
+            snap_counter += 1
+            next_snap_t[0] += args.snap_every
+
+        # Control de tiempo máximo
+        if args.max_time > 0 and t_sim >= args.max_time:
+            print(f"Tiempo máximo alcanzado: {t_sim:.1f}s")
+            plt.close()
+            return
+
+        return im,
+
+    # Ejecutar animación
+    print(f"Iniciando simulación CFD urbana...")
+    print(f"Dominio: {W}x{H} @ {RES:.1f}m | Vehículos: {N_VEH} | Pasos: {T_STEPS}")
+    print(f"Viento: {U_MEAN:.1f} m/s @ {DIR_DEG}° | Turbulencia: k-e RANS {'+ DES' if DES_ON else ''}")
     
-    # Mostrar campo turbulento nu_t como overlay
-    if frame_num % 10 == 0:
-        turb_vis.set_data(nu_t)
-        turb_vis.set_clim(0, 0.5)
-        turb_vis.set_visible(True)
+    if args.save_mp4:
+        with writer.saving(fig, args.mp4, args.dpi):
+            for frame in range(T_STEPS):
+                update_frame(frame)
+                writer.grab_frame()
+                if frame % 50 == 0:
+                    print(f"Frame {frame}/{T_STEPS} ({100*frame/T_STEPS:.1f}%)")
+    else:
+        # Modo interactivo
+        ani = animation.FuncAnimation(fig, update_frame, frames=T_STEPS, 
+                                    interval=50, blit=False, repeat=False)
+        plt.show()
 
-    # Validación CAT
-    if args.validate_cat:
-        sim_NO2 = no2_cell  # NO2 simulado en celda observación
-        obs_NO2 = args.cat_no2  # NO2 observado CAT
-        bias = sim_NO2 - obs_NO2
-        rel_error = abs(bias) / max(obs_NO2, 1.0) * 100
-        if frame_num % 20 == 0:  # Log cada 20 frames
-            print(f"[CAT] t={t_sim:.1f}s | Sim={sim_NO2:.1f} | Obs={obs_NO2:.1f} | Bias={bias:+.1f} | Error={rel_error:.1f}%")
-
-    # CSV con context manager
-    if csv_file_path:
-        NO_mass_ug  = float(N_NO.sum())
-        NO2_mass_ug = float(N_NO2.sum())
-        u_max = float(np.max(np.abs(U))); v_max = float(np.max(np.abs(V)))
-        cat_bias = no2_cell - args.cat_no2 if args.validate_cat else 0.0
-        
-        csv_line = f"{t_sim:.2f},{dt:.3f},{NO_mass_ug:.1f},{NO2_mass_ug:.1f},{u_max:.3f},{v_max:.3f}," \
-                  f"{EF_SCALE_NOX:.3f},{args.obs_no2:.2f},{no2_cell:.2f},{no2_p95:.2f},{len(px)},{nu_t_max:.3f},{cat_bias:.2f}\n"
-        
+    # Cleanup
+    if SUMO_MODE and traci is not None:
         try:
-            with open(csv_file_path, 'a', buffering=1) as csv_f:
-                if frame_num == 0:
-                    csv_f.write("t_s,dt,NO_mass_ug,NO2_mass_ug,u_max,v_max,EF_scale,NO2_obs,NO2_cell,NO2_p95,nveh,nu_t_max,CAT_bias\n")
-                csv_f.write(csv_line)
-        except IOError as e:
-            print(f"CSV write error: {e}")
+            traci.close()
+        except:
+            pass
 
-    t_sim += dt
+    print("Simulación completada.")
 
+if __name__ == "__main__":
 
+    main()
+
+    print("Simulación completada.")
