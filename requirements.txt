@@ -1,33 +1,66 @@
-# Urban CFD - Simulador de Calidad del Aire
-# Dependencias basicas para simulation.py
+# Urban CFD - Simulador de Calidad del Aire - TFG
+# Dependencias para reproducibilidad científica
 
-# Core scientific (OBLIGATORIO)
-numpy>=1.24.0
-scipy>=1.10.0
-matplotlib>=3.6.0
+# ============================================================================
+# CORE CIENTÍFICO (OBLIGATORIO)
+# ============================================================================
+numpy==1.24.3
+scipy==1.10.1
+matplotlib==3.7.1
+pandas==2.0.2
 
-# Geospatial (OBLIGATORIO)
-geopandas>=0.12.0
-shapely>=2.0.0
-osmnx>=1.6.0
-rasterio>=1.3.0
+# ============================================================================
+# GEOESPACIAL (OBLIGATORIO)
+# ============================================================================
+geopandas==0.13.2
+shapely==2.0.1
+osmnx==1.6.0
+rasterio==1.3.8
 
-# Performance (CRITICO para CFD)
-numba>=0.58.0  # JIT para acelerar los bucles
+# ============================================================================
+# PERFORMANCE (CRÍTICO PARA CFD)
+# ============================================================================
+numba==0.58.1  # JIT compilation para bucles numéricos
 
-# SUMO (OPCIONAL)
-sumolib>=1.15.0
-traci>=1.15.0
+# ============================================================================
+# SUMO (OPCIONAL - Solo si usas tráfico real)
+# ============================================================================
+# sumolib==1.15.0
+# traci==1.15.0
 
-# Coordenadas (OPCIONAL)
-pyproj>=3.4.0
+# ============================================================================
+# COORDENADAS (REQUERIDO)
+# ============================================================================
+pyproj==3.6.0
 
-# GPU (OPCIONAL - instala si tienes GPU)
-# cupy>=12.0.0      # Para NVIDIA
-# pyopencl>=2023.1  # Para OpenCL
+# ============================================================================
+# GPU (OPCIONAL - Instalar solo si tienes GPU NVIDIA)
+# ============================================================================
+# cupy-cuda11x==12.3.0      # Para NVIDIA CUDA 11.x
+# cupy-cuda12x==12.3.0      # Para NVIDIA CUDA 12.x
+# pyopencl==2023.1.4        # Para OpenCL (AMD/Intel)
 
-# Otras libs
-networkx>=3.0
+# ============================================================================
+# REDES Y GRAFOS
+# ============================================================================
+networkx==3.1
 
-# Testing (NUEVO para validación completa)
-pytest>=7.0.0
+# ============================================================================
+# TESTING Y VALIDACIÓN
+# ============================================================================
+pytest==7.4.0
+pytest-cov==4.1.0
+
+# ============================================================================
+# NOTAS DE REPRODUCIBILIDAD
+# ============================================================================
+# Este archivo fija versiones exactas para garantizar reproducibilidad.
+# Instalación:
+#   pip install -r requirements.txt
+#
+# Para generar un nuevo lockfile con tus versiones actuales:
+#   pip freeze > requirements-lock.txt
+#
+# Entorno recomendado:
+#   Python 3.10 o 3.11
+#   Sistema: Linux/macOS/Windows 10+

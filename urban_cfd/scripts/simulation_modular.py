@@ -22,18 +22,30 @@ import matplotlib.animation as animation
 from math import cos, sin, radians, pi, sqrt
 
 # Import modular components
-from config import *
-from utils import parse_args, metrics, stable_dt, make_sponge
-from osm_utils import build_osm, prepare_network
-from vehicle import Vehicle, make_route
-from emissions import ef_nox_copert_like, leighton_step
-from numerical_methods import advect_scalar, diffuse_scalar_var, deposit_gaussian_conservative, edt_chamfer
-from turbulence import compute_nu_t, turbulence_health_check
-from fluid_solver import fluid_step
-from wind_system import WindSystem, build_inlet_modes, update_inlet_conditions
-from equilibrium_calculator import calculate_equilibrium_background
-from simulation_recorder import SimulationRecorder, SimulationPlayer
-from convergence_monitor import ConvergenceMonitor
+import sys
+sys.path.insert(0, '..')
+try:
+    from urban_cfd.core.config import *
+except ImportError:
+    # Fallback for direct execution
+    import os
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from urban_cfd.core.config import *
+from urban_cfd.core.utils import parse_args, stable_dt, make_sponge
+from urban_cfd.utils.osm_utils import build_osm, prepare_network
+from urban_cfd.traffic.vehicle import Vehicle, make_route
+from urban_cfd.traffic.emissions import ef_nox_copert_like, leighton_step
+from urban_cfd.utils.chemistry_utils import deposit_multi_puff_jet
+from urban_cfd.traffic.traffic_control import build_real_signals, apply_real_traffic_rules, signal_is_green, node_controls_and_target, current_edge_info
+from urban_cfd.utils.validation import validate_cat, metrics as val_metrics, auto_calibrate_lambda
+from urban_cfd.physics.numerical_methods import advect_scalar, diffuse_scalar_var, deposit_gaussian_conservative, edt_chamfer
+from urban_cfd.physics.turbulence import compute_nu_t, turbulence_health_check
+from urban_cfd.physics.fluid_solver import fluid_step
+from urban_cfd.physics.wind_system import WindSystem, GustSystem, build_inlet_modes, update_inlet_conditions
+from urban_cfd.utils.equilibrium_calculator import calculate_equilibrium_background
+from urban_cfd.core.simulation_recorder import SimulationRecorder, SimulationPlayer
+from urban_cfd.utils.convergence_monitor import ConvergenceMonitor
+from urban_cfd.utils.monitor_dashboard import SimulationMonitor
 
 # Módulos de análisis opcionales
 try:
@@ -146,10 +158,10 @@ class CFDSimulation:
         H, W = domain_data['H'], domain_data['W']
         obstacles = domain_data['obstacles']
         
-        # Date-specific adjustment (Oct 6, 2025 forecast)
-        U_MEAN = 2.8  # m/s (~10 km/h)
-        DIR_DEG = 45  # NE
-        print(f"Adjusted for Oct 6, 2025: {U_MEAN:.1f} m/s @ {DIR_DEG}° (AEMET/BBC forecast)")
+        # Wind configuration from arguments
+        U_MEAN = self.args.wind_speed
+        DIR_DEG = self.args.wind_dir
+        print(f"Wind conditions: {U_MEAN:.1f} m/s @ {DIR_DEG}°")
         
         # Initial flow
         theta = radians(DIR_DEG)
@@ -179,7 +191,10 @@ class CFDSimulation:
             
         # Aggressive k-eps initialization for clear visualization
         U_ref = max(U_MEAN, 2.0)
-        I_turb_init = 0.50  # 50% intensity for visualization
+        # Intensidad turbulenta inicial (fracción de velocidad media)
+        # Valores típicos urbanos: 5-15% (Pope, 2000)
+        # Usamos 10% como compromiso entre estabilidad y realismo físico
+        I_turb_init = 0.10  # 10% intensidad turbulenta (físicamente realista)
         L_char_init = 15.0
         
         k_init = (3.0/2.0) * (I_turb_init * U_ref)**2
@@ -207,8 +222,8 @@ class CFDSimulation:
         RES = domain_data['RES']
         
         # Import global variables from fluid_solver
-        from fluid_solver import CHI_WALL, NX_WALL, NY_WALL, FX, FY, SPONGE, HEIGHT_RASTER, Dwall
-        import fluid_solver
+        from urban_cfd.physics.fluid_solver import CHI_WALL, NX_WALL, NY_WALL, FX, FY, SPONGE, HEIGHT_RASTER, Dwall
+        import urban_cfd.physics.fluid_solver as fluid_solver
         
         if BRINKMAN_ON:
             Dwall = edt_chamfer(obstacles.astype(np.uint8), RES)
@@ -273,6 +288,113 @@ class CFDSimulation:
             self.run_animation(fig, domain_data, flow_data, bc_data, N_NO, N_NO2, vehicles, 
                               im, cbar, veh_plot, hud, quiv)
         
+    def run_headless(self, domain_data, flow_data, bc_data, N_NO, N_NO2, vehicles, recorder):
+        """Run simulation in headless mode (no GUI)"""
+        H, W = domain_data['H'], domain_data['W']
+        RES = domain_data['RES']
+        obstacles = domain_data['obstacles']
+        U, V, k, eps = flow_data['U'], flow_data['V'], flow_data['k'], flow_data['eps']
+        U0c, V0c = flow_data['U0c'], flow_data['V0c']
+        inlet_side = flow_data['inlet_side']
+        k_init, eps_init = flow_data['k_init'], flow_data['eps_init']
+        T_STEPS = domain_data['T_STEPS']
+        
+        t_sim = 0.0
+        EF_SCALE_NOX = float(self.args.ef_scale)
+        
+        wind_system = WindSystem(flow_data['U0c'], self.args.wind_dir, self.rng)
+        inlet_modes = build_inlet_modes(H, W, RES, self.rng)
+        gust_system = GustSystem(H, W, gust_rms=GUST_RMS, gust_tau=GUST_TAU, gust_l=GUST_L)
+        
+        print(f"\n[HEADLESS] Starting simulation: {W}x{H} @ {RES:.1f}m | {len(vehicles)} vehicles | {T_STEPS} steps")
+        
+        for frame in range(T_STEPS):
+            # Turbulence health check
+            if frame % 15 == 0 and frame > 5:
+                turbulence_health_check(k, eps, obstacles, t_sim, k_target=k_init*0.8, eps_target=eps_init*0.8)
+            
+            # Compute timestep
+            nu_t = compute_nu_t(k, eps, C_MU)
+            nu_t_max = float(np.nanmax(nu_t))
+            dt = stable_dt(U,V,RES,nu_t_max,DEF_DT_BASE, self.args.jmax, self.args.knoo3, 
+                          self.args.vd_no, self.args.vd_no2, 60.0)
+            
+            if frame < DEF_WARM_STEPS:
+                dt = DEF_WARM_DT
+            
+            # Update wind
+            U0c_new, V0c_new, wind_dir, wind_speed = wind_system.update(t_sim, dt)
+            inlet = update_inlet_conditions(U0c_new, V0c_new, RES, H, W, t_sim, inlet_modes)
+            
+            # Gusts
+            FX, FY = gust_system.update(dt, RES)
+            U += dt * FX
+            V += dt * FY
+
+            # Fluid step
+            U, V, k, eps, nu_t = fluid_step(U,V,k,eps,dt,RES,DEF_NU, U0c_new,V0c_new,obstacles,
+                                          eps_conf=DEF_VCONF, inlet=inlet, side=inlet_side)
+
+            # Compute and check residuals (divergence of velocity field)
+            dU_dx = np.gradient(U, RES, axis=1)
+            dV_dy = np.gradient(V, RES, axis=0)
+            div = dU_dx + dV_dy
+            residual = np.max(np.abs(div))
+
+            # Initialize convergence monitor for headless mode
+            if frame == 0:
+                convergence_monitor = ConvergenceMonitor()
+                p = np.zeros((H, W), dtype=np.float32)
+
+            # Use ConvergenceMonitor for detailed residual analysis
+            residuals = convergence_monitor.calculate_residuals(U, V, p, div, dt)
+            conv_status, conv_msg = convergence_monitor.check_convergence()
+
+            # Scalar transport
+            N_NO = advect_scalar(N_NO, U, V, dt, RES)
+            N_NO2 = advect_scalar(N_NO2, U, V, dt, RES)
+
+            # Turbulent diffusion
+            K_turb = (nu_t / 0.7).astype(np.float32)
+            K_scalar = (DEF_NU / 0.7 + K_turb).astype(np.float32)
+            N_NO = diffuse_scalar_var(N_NO, K_scalar, dt, RES)
+            N_NO2 = diffuse_scalar_var(N_NO2, K_scalar, dt, RES)
+
+            # Chemistry
+            HMIX_FIELD = np.full((H,W), self.args.hmix, dtype=np.float32)
+            N_NO, N_NO2 = leighton_step(N_NO, N_NO2, dt, HMIX_FIELD, self.args.o3, t_sim,
+                                       self.args.jmax, self.args.knoo3, self.args.vd_no, self.args.vd_no2)
+
+            # Vehicle emissions
+            px, py = self.update_vehicle_emissions_multipuff(vehicles, dt, RES, obstacles, N_NO, N_NO2,
+                                                           EF_SCALE_NOX, domain_data, U, V)
+
+            # Record frame
+            if recorder and frame % self.args.record_interval == 0:
+                NO2_conc = N_NO2 / (RES*RES) / np.maximum(HMIX_FIELD, 1e-3)
+                vehicle_positions = list(zip(px, py)) if px and py else []
+                recorder.record_frame(frame, t_sim, NO2_conc, vehicle_positions, (wind_speed, wind_dir))
+
+            # Progress (show every 5 frames for better feedback)
+            if frame % 5 == 0 or frame < 10:
+                NO2_conc = N_NO2 / (RES*RES) / np.maximum(HMIX_FIELD, 1e-3)
+                conv_quality = convergence_monitor.get_convergence_quality()
+                print(f"[{frame:4d}/{T_STEPS}] t={t_sim:6.1f}s | NO2_max={float(np.max(NO2_conc)):5.1f} ug/m3 | veh={len(px):3d} | residual={residual:.2e} | conv={conv_quality}", flush=True)
+
+            # Check for early convergence (optional)
+            if conv_status and frame > 50:  # Require minimum frames before checking convergence
+                print(f"[CONVERGENCE] {conv_msg}")
+                print(f"[HEADLESS] Early termination at frame {frame} due to convergence")
+                break
+            
+            t_sim += dt
+        
+        if recorder:
+            recorder.save()
+            print(f"\n[HEADLESS] Simulation saved to {recorder.output_file}")
+        
+        print(f"[HEADLESS] Simulation completed: {t_sim:.1f}s simulated")
+    
     def setup_vehicles(self, domain_data):
         """Setup vehicle fleet"""
         if self.args.use_sumo:
@@ -387,19 +509,42 @@ class CFDSimulation:
         EF_SCALE_NOX = float(self.args.ef_scale)
         
         # Initialize realistic wind system
-        wind_system = WindSystem(flow_data['U0c'], self.args.dir, self.rng)
+        wind_system = WindSystem(flow_data['U0c'], self.args.wind_dir, self.rng)
         inlet_modes = build_inlet_modes(H, W, RES, self.rng)
+        
+        # Initialize gust system (Ornstein-Uhlenbeck)
+        gust_system = GustSystem(H, W, gust_rms=GUST_RMS, gust_tau=GUST_TAU, gust_l=GUST_L)
         
         # Initialize convergence monitor
         convergence_monitor = ConvergenceMonitor()
+
+        # Initialize real-time monitor dashboard (opcional)
+        monitor = None
+        if self.args.show_monitor:
+            monitor = SimulationMonitor(max_history=200)
+            print("\n[MONITOR] Dashboard en tiempo real activado")
+            print("[MONITOR] Mostrando métricas técnicas y gráficas...\n")
+        else:
+            print("\n[MONITOR] Dashboard desactivado (modo rápido)\n")
+
+        # Initialize pressure field for convergence monitoring
+        p = np.zeros((H, W), dtype=np.float32)
         
         def update_frame(frame_num):
             nonlocal t_sim, U, V, k, eps, N_NO, N_NO2, EF_SCALE_NOX
             
+            # Log técnico cada 20 frames
+            if frame_num % 20 == 0:
+                print(f"\n{'='*70}")
+                print(f"FRAME {frame_num:4d} | t_sim = {t_sim:7.2f} s")
+                print(f"{'='*70}")
+            
             # Turbulence health check
             if frame_num % 15 == 0 and frame_num > 5:
-                turbulence_health_check(k, eps, obstacles, t_sim, 
+                was_rescued = turbulence_health_check(k, eps, obstacles, t_sim, 
                                       k_target=k_init*0.8, eps_target=eps_init*0.8)
+                if was_rescued and frame_num % 20 == 0:
+                    print(f"[TURB] Turbulencia reinyectada en t={t_sim:.1f}s")
             
             # Compute timestep
             nu_t = compute_nu_t(k, eps, C_MU)
@@ -407,42 +552,77 @@ class CFDSimulation:
             dt = stable_dt(U,V,RES,nu_t_max,DEF_DT_BASE, self.args.jmax, self.args.knoo3, 
                           self.args.vd_no, self.args.vd_no2, 60.0)
             
+            if frame_num % 20 == 0:
+                print(f"[CFD]  dt={dt:.4f}s | nu_t_max={nu_t_max:.4f} m²/s")
+                print(f"[FLOW] U_max={float(np.max(np.abs(U))):.3f} m/s | V_max={float(np.max(np.abs(V))):.3f} m/s")
+            
             if frame_num < DEF_WARM_STEPS:
                 dt = DEF_WARM_DT
                 
             # Update realistic wind conditions
             U0c_new, V0c_new, wind_dir, wind_speed = wind_system.update(t_sim, dt)
             
+            if frame_num % 20 == 0:
+                print(f"[WIND] Speed={wind_speed:.2f} m/s | Dir={wind_dir:.0f}°")
+            
             # Update inlet conditions with new wind
             inlet = update_inlet_conditions(U0c_new, V0c_new, RES, H, W, t_sim, inlet_modes)
             
+            # Update gusts (Ornstein-Uhlenbeck process)
+            FX, FY = gust_system.update(dt, RES)
+            U += dt * FX
+            V += dt * FY
+
             # Fluid step
-            U, V, k, eps, nu_t = fluid_step(U,V,k,eps,dt,RES,DEF_NU, U0c_new,V0c_new,obstacles, 
+            U, V, k, eps, nu_t = fluid_step(U,V,k,eps,dt,RES,DEF_NU, U0c_new,V0c_new,obstacles,
                                           eps_conf=DEF_VCONF, inlet=inlet, side=inlet_side)
-            
+
+            # Compute and check residuals (divergence of velocity field)
+            dU_dx = np.gradient(U, RES, axis=1)
+            dV_dy = np.gradient(V, RES, axis=0)
+            div = dU_dx + dV_dy
+            residual = np.max(np.abs(div))
+
+            # Use ConvergenceMonitor for detailed residual analysis
+            residuals = convergence_monitor.calculate_residuals(U, V, p, div, dt)
+            conv_status, conv_msg = convergence_monitor.check_convergence()
+
             # Scalar transport
             N_NO = advect_scalar(N_NO, U, V, dt, RES)
             N_NO2 = advect_scalar(N_NO2, U, V, dt, RES)
-            
+
             # Turbulent diffusion
             K_turb = (nu_t / 0.7).astype(np.float32)
             K_scalar = (DEF_NU / 0.7 + K_turb).astype(np.float32)
             N_NO = diffuse_scalar_var(N_NO, K_scalar, dt, RES)
             N_NO2 = diffuse_scalar_var(N_NO2, K_scalar, dt, RES)
-            
+
             # Chemistry
             HMIX_FIELD = np.full((H,W), self.args.hmix, dtype=np.float32)
             N_NO, N_NO2 = leighton_step(N_NO, N_NO2, dt, HMIX_FIELD, self.args.o3, t_sim,
                                        self.args.jmax, self.args.knoo3, self.args.vd_no, self.args.vd_no2)
-            
-            # Vehicle emissions
-            px, py = self.update_vehicle_emissions(vehicles, dt, RES, obstacles, N_NO, N_NO2, 
-                                                 EF_SCALE_NOX, domain_data)
+
+            # Vehicle emissions with multi-puff jets
+            px, py = self.update_vehicle_emissions_multipuff(vehicles, dt, RES, obstacles, N_NO, N_NO2,
+                                                           EF_SCALE_NOX, domain_data, U, V)
             veh_plot.set_data(px, py)
-            
-            # Update display
-            self.update_display(N_NO2, HMIX_FIELD, RES, im, cbar, hud, quiv, U, V, 
-                              px, py, t_sim, nu_t_max, EF_SCALE_NOX, wind_speed, wind_dir)
+
+            # Get convergence quality for display (always available)
+            conv_quality = convergence_monitor.get_convergence_quality()
+
+            if frame_num % 20 == 0:
+                NO2_conc = N_NO2 / (RES*RES) / np.maximum(HMIX_FIELD, 1e-3)
+                print(f"[EMIS] Veh={len(px)} | NO₂_max={float(np.max(NO2_conc)):.1f} µg/m³ | conv={conv_quality}")
+                print(f"[TURB] k_mean={float(np.mean(k)):.4f} | eps_mean={float(np.mean(eps)):.6f}")
+                print(f"{'='*70}\n")
+
+            # Update monitor dashboard (si está activo)
+            if monitor is not None:
+                monitor.update(t_sim, dt, U, V, k, eps, nu_t, N_NO2, HMIX_FIELD, RES, len(px), obstacles)
+
+            # Update display with convergence info
+            self.update_display(N_NO2, HMIX_FIELD, RES, im, cbar, hud, quiv, U, V,
+                              px, py, t_sim, nu_t_max, EF_SCALE_NOX, wind_speed, wind_dir, conv_quality)
             
             t_sim += dt
             return im,
@@ -463,7 +643,12 @@ class CFDSimulation:
         else:
             ani = animation.FuncAnimation(fig, update_frame, frames=T_STEPS, 
                                         interval=50, blit=False, repeat=False)
-            plt.show()
+            plt.show(block=True)
+            
+        print("Simulation completed.")
+        
+        # Mantener ventanas abiertas
+        input("\nPresiona ENTER para cerrar...")
             
     def update_inlet(self, U0c, V0c, RES, H, W, t):
         """Update inlet boundary conditions"""
@@ -485,9 +670,9 @@ class CFDSimulation:
             'k_inlet': k_inlet, 'eps_inlet': eps_inlet
         }
         
-    def update_vehicle_emissions(self, vehicles, dt, RES, obstacles, N_NO, N_NO2, 
-                               EF_SCALE_NOX, domain_data):
-        """Update vehicle positions and emissions"""
+    def update_vehicle_emissions_multipuff(self, vehicles, dt, RES, obstacles, N_NO, N_NO2, 
+                                          EF_SCALE_NOX, domain_data, U, V):
+        """Update vehicle positions and emissions with multi-puff jets"""
         px, py = [], []
         minx, miny, maxx, maxy = domain_data['bbox']
         
@@ -506,18 +691,25 @@ class CFDSimulation:
                 
             yc, xc = world_to_cell(xw, yw)
             if 0 <= int(yc) < obstacles.shape[0] and 0 <= int(xc) < obstacles.shape[1]:
-                sigma_real = max(2.0, v.v * 0.5)
-                deposit_gaussian_conservative(N_NO, yc, xc, q_nox * 0.8, sigma_real, RES, obstacles)
-                deposit_gaussian_conservative(N_NO2, yc, xc, q_nox * 0.2, sigma_real, RES, obstacles)
+                # Multi-puff jet model
+                v_vec = (v.v * np.cos(np.arctan2(v.P[min(v.i+1, len(v.P)-1)][1] - v.P[v.i][1],
+                                                 v.P[min(v.i+1, len(v.P)-1)][0] - v.P[v.i][0])),
+                        v.v * np.sin(np.arctan2(v.P[min(v.i+1, len(v.P)-1)][1] - v.P[v.i][1],
+                                                v.P[min(v.i+1, len(v.P)-1)][0] - v.P[v.i][0])))
+                deposit_multi_puff_jet(N_NO, N_NO2, yc, xc, q_nox, v_vec, U, V, dt, RES, obstacles)
                 
             px.append(xw)
             py.append(yw)
             
         return px, py
         
-    def update_display(self, N_NO2, HMIX_FIELD, RES, im, cbar, hud, quiv, U, V, 
-                      px, py, t_sim, nu_t_max, EF_SCALE_NOX, wind_speed=None, wind_dir=None):
+    def update_display(self, N_NO2, HMIX_FIELD, RES, im, cbar, hud, quiv, U, V,
+                      px, py, t_sim, nu_t_max, EF_SCALE_NOX, wind_speed=None, wind_dir=None, conv_quality=None):
         """Update visualization display"""
+        # Conversión de masa a concentración volumétrica (µg/m³)
+        # C[µg/m³] = masa[µg] / volumen[m³]
+        # donde volumen = área_celda[m²] × altura_mezcla[m]
+        # = (RES × RES) × HMIX
         NO2_from_mass = N_NO2 / (RES*RES) / np.maximum(HMIX_FIELD, 1e-3)
         
         if self.args.map == 'no2_excess':
@@ -540,9 +732,10 @@ class CFDSimulation:
             wind_dir_calc = np.degrees(np.arctan2(np.mean(V), np.mean(U)))
             wind_display = f"{wind_mag:.1f} m/s @ {wind_dir_calc:.0f}°"
             
+        conv_text = f" | Conv: {conv_quality}" if conv_quality else ""
         hud.set_text(
             f"t={t_sim:.1f}s | NO₂ max={np.max(field):.1f} µg/m³ | nu_t={nu_t_max:.3f}\n"
-            f"Veh: {len(px)} | Wind: {wind_display} | λ={EF_SCALE_NOX:.0f}"
+            f"Veh: {len(px)} | Wind: {wind_display} | λ={EF_SCALE_NOX:.0f}{conv_text}"
         )
         
         if quiv is not None:
@@ -552,7 +745,6 @@ def main():
     args = parse_args()
     simulation = CFDSimulation(args)
     simulation.run_simulation()
-    print("Simulation completed.")
 
 if __name__ == "__main__":
     main()
