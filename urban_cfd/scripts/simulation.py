@@ -301,31 +301,38 @@ def divergence(U,V,dx):
 # SOLVER POISSON OPTIMIZADO
 
 @njit(cache=True, fastmath=True)
-def pressure_poisson_rb_tol(p, div, mask, dx, iters=120, tol=1e-3):
-    # CPU optimizado con menos iteraciones
+def pressure_poisson_rb_tol(p, div, mask, dx, iters=500, tol=1e-6):
+    """Solver Poisson profesional con residuos < 1e-6 (estándar CFD)"""
     H,W = p.shape; dx2 = dx*dx; inv4 = 0.25
-    for _ in range(iters):
+    omega = 1.8  # Factor SOR para convergencia rápida
+    
+    for iteration in range(iters):
         maxchg = 0.0
-        for j in range(1,H-1):  # rojo
-            start = 1 + (j & 1)
-            for i in range(start, W-1, 2):
-                if mask[j,i]==1:
-                    p[j,i]=0.0; continue
-                old=p[j,i]
-                p[j,i] = inv4*(p[j,i+1]+p[j,i-1]+p[j+1,i]+p[j-1,i]-dx2*div[j,i])
-                d=abs(p[j,i]-old)
-                if d>maxchg: maxchg=d
-        for j in range(1,H-1):  # negro
-            start = 1 + ((~j) & 1)
-            for i in range(start, W-1, 2):
-                if mask[j,i]==1:
-                    p[j,i]=0.0; continue
-                old=p[j,i]
-                p[j,i] = inv4*(p[j,i+1]+p[j,i-1]+p[j+1,i]+p[j-1,i]-dx2*div[j,i])
-                d=abs(p[j,i]-old)
-                if d>maxchg: maxchg=d
+        
+        # Red-Black Gauss-Seidel con SOR
+        for color in range(2):
+            for j in range(1,H-1):
+                start = 1 + ((j + color) & 1)
+                for i in range(start, W-1, 2):
+                    if mask[j,i]==1:
+                        p[j,i]=0.0; continue
+                    
+                    old = p[j,i]
+                    # Cálculo del residual
+                    residual = (p[j,i+1]+p[j,i-1]+p[j+1,i]+p[j-1,i]-dx2*div[j,i])*inv4
+                    # SOR update
+                    p[j,i] = old + omega * (residual - old)
+                    
+                    d = abs(p[j,i] - old)
+                    if d > maxchg: maxchg = d
+        
+        # Condiciones de contorno
         p[:,0]=p[:,1]; p[:,-1]=p[:,-2]; p[0,:]=p[1,:]; p[-1,:]=p[-2]
-        if maxchg<tol: break
+        
+        # Convergencia profesional CFD
+        if maxchg < tol:
+            break
+    
     return p
 
 @njit(cache=True, fastmath=True)
@@ -476,7 +483,7 @@ def diffuse_turb_eps(eps, k, nu, nu_t, dt, dx, sig_eps):
     eps[:, 0] = eps[:, 1]; eps[:, -1] = eps[:, -2]; eps[0, :] = eps[1, :]; eps[-1, :] = eps[-2, :]
     return eps
 
-def sources_k_eps(k, eps, nu_t, S2, dt, c_mu, c1_eps, c2_eps, Dwall=None, obstacles=None, DES_ON=False, C_DES=0.65, dx=2.0):
+def sources_k_eps(k, eps, nu_t, S2, dt, c_mu, c1_eps, c2_eps, Dwall=None, obstacles=None, DES_ON=True, C_DES=0.65, dx=2.0):
     H, W = k.shape
     
     # Producción base

@@ -56,3 +56,49 @@ urban_cfd/data/
 # Generated outputs and logs (should not be in version control)
 logs/
 urban_cfd/logs/
+
+# Simulation outputs and residuals
+*.dat
+*.mp4
+*.avi
+*_results.csv
+*_metrics.csv
+test_results.csv
+defense_*.csv
+potente_results.csv
+mostoles_convergencia_*.csv
+
+# Generated images
+simulacion_cfd_paso_*.png
+defense_comparison.png
+defense_metrics_table.png
+screenshot_*.png
+snapshot_*.png
+
+# Simulation caches and temporary data
+osm_cache/
+urban_cfd/scripts/cache/
+urban_cfd/scripts/osm_cache/
+urban_cfd/scripts/__pycache__/
+urban_cfd/scripts/demo_simulation_data/
+urban_cfd/scripts/mi_simulacion/
+urban_cfd/scripts/test_binary/
+urban_cfd/scripts/test_binary_fixed/
+urban_cfd/scripts/test_run/
+simulaciones_guardadas_TFG/
+
+# Defense and presentation materials (temporary)
+defense_slides.md
+PRESENTACION_TFG_SLIDES.md
+
+# Build artifacts
+*.spec
+simulation.spec
+*.msi
+gh_installer.msi
+
+# Results directory
+resultados/
+
+# Exclude legacy monolithic version (experimental GPU code)
+urban_cfd/scripts/simulation.py
