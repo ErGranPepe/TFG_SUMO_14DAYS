@@ -58,29 +58,10 @@ try:
 except ImportError:
     health_impact = None
 
-# GPU ACCELERATION
+# GPU ACCELERATION - DISABLED for stability
 GPU_AVAILABLE = False
-cp = np  # Default to numpy
-
-try:
-    import cupy as cp
-    test_array = cp.array([1, 2, 3])
-    test_result = cp.sum(test_array)
-    GPU_AVAILABLE = True
-    print("[GPU] ACCELERATION: ENABLED (CuPy)")
-except (ImportError, RuntimeError) as e:
-    try:
-        import pyopencl as cl
-        platforms = cl.get_platforms()
-        if platforms:
-            GPU_AVAILABLE = True
-            print("[GPU] ACCELERATION: ENABLED (OpenCL)")
-        else:
-            raise ImportError("No OpenCL devices")
-    except (ImportError, RuntimeError):
-        GPU_AVAILABLE = False
-        cp = np
-        print("[GPU] ACCELERATION: DISABLED - Using CPU")
+cp = np  # Always use numpy
+print("[GPU] ACCELERATION: DISABLED - Using CPU")
 
 class CFDSimulation:
     """Main CFD simulation class"""
@@ -407,7 +388,8 @@ class CFDSimulation:
         nodes_xy = np.array([(n,Gnx.nodes[n]['x'],Gnx.nodes[n]['y']) for n in Gnx.nodes], dtype=object)
         
         vehicles = []
-        for rid in range(DEF_N_VEH):
+        n_vehicles = self.args.nveh  # Use argument instead of global
+        for rid in range(n_vehicles):
             P, nodes = make_route(Gnx, nodes_xy, bbox, self.rng)
             if P is None: continue
             
@@ -612,7 +594,7 @@ class CFDSimulation:
 
             if frame_num % 20 == 0:
                 NO2_conc = N_NO2 / (RES*RES) / np.maximum(HMIX_FIELD, 1e-3)
-                print(f"[EMIS] Veh={len(px)} | NO₂_max={float(np.max(NO2_conc)):.1f} µg/m³ | conv={conv_quality}")
+                print(f"[EMIS] Veh={len(px)} | NO2_max={float(np.max(NO2_conc)):.1f} ug/m3 | conv={conv_quality}")
                 print(f"[TURB] k_mean={float(np.mean(k)):.4f} | eps_mean={float(np.mean(eps)):.6f}")
                 print(f"{'='*70}\n")
 
@@ -734,8 +716,8 @@ class CFDSimulation:
             
         conv_text = f" | Conv: {conv_quality}" if conv_quality else ""
         hud.set_text(
-            f"t={t_sim:.1f}s | NO₂ max={np.max(field):.1f} µg/m³ | nu_t={nu_t_max:.3f}\n"
-            f"Veh: {len(px)} | Wind: {wind_display} | λ={EF_SCALE_NOX:.0f}{conv_text}"
+            f"t={t_sim:.1f}s | NO2 max={np.max(field):.1f} ug/m3 | nu_t={nu_t_max:.3f}\n"
+            f"Veh: {len(px)} | Wind: {wind_display} | lambda={EF_SCALE_NOX:.0f}{conv_text}"
         )
         
         if quiv is not None:

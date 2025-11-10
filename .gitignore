@@ -99,3 +99,6 @@ gh_installer.msi
 
 # Results directory
 resultados/
+
+# Exclude legacy monolithic version (experimental GPU code)
+urban_cfd/scripts/simulation.py
