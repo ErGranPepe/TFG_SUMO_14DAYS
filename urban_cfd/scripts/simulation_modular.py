@@ -29,7 +29,9 @@ try:
 except ImportError:
     # Fallback for direct execution
     import os
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    # Add the project root directory (TFG_SUMO_14DAYS) to the Python path
+    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    sys.path.insert(0, project_root)
     from urban_cfd.core.config import *
 from urban_cfd.core.utils import parse_args, stable_dt, make_sponge
 from urban_cfd.utils.osm_utils import build_osm, prepare_network
@@ -63,24 +65,18 @@ GPU_AVAILABLE = False
 cp = np  # Default to numpy
 
 try:
+    # Attempt to import and initialize CuPy
     import cupy as cp
     test_array = cp.array([1, 2, 3])
     test_result = cp.sum(test_array)
     GPU_AVAILABLE = True
     print("[GPU] ACCELERATION: ENABLED (CuPy)")
-except (ImportError, RuntimeError) as e:
-    try:
-        import pyopencl as cl
-        platforms = cl.get_platforms()
-        if platforms:
-            GPU_AVAILABLE = True
-            print("[GPU] ACCELERATION: ENABLED (OpenCL)")
-        else:
-            raise ImportError("No OpenCL devices")
-    except (ImportError, RuntimeError):
-        GPU_AVAILABLE = False
-        cp = np
-        print("[GPU] ACCELERATION: DISABLED - Using CPU")
+except (ImportError, RuntimeError, FileNotFoundError) as e:
+    # Catch common errors if GPU setup fails (missing libraries, CUDA not found)
+    GPU_AVAILABLE = False
+    cp = np
+    print("[GPU] ACCELERATION: DISABLED - CuPy/CUDA not available or failed to initialize.")
+    print(f"       Reason: {type(e).__name__}. Falling back to CPU.")
 
 class CFDSimulation:
     """Main CFD simulation class"""
